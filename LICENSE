@@ -1,0 +1,35 @@
+MIT License
+
+Copyright (c) 2026 yuweitk
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+--------------------------------------------------------------------------------
+
+Bundled lexicon data notice / 内置词库数据声明:
+
+The word lists under data/lexicon/ are derived from the open-source project
+konsheng/Sensitive-lexicon (https://github.com/konsheng/Sensitive-lexicon),
+which is distributed under the MIT License (Copyright (c) 2024~2099 Konsheng),
+and include community-maintained data originally published by NetEase and
+Tencent frontend filtering projects.
+
+data/lexicon/ 目录下的词库数据整理自开源项目 konsheng/Sensitive-lexicon
+（MIT License，Copyright (c) 2024~2099 Konsheng），并包含网易、腾讯前端过滤
+项目的社区维护数据。该部分数据遵循其原始开源协议分发。

@@ -1,0 +1,87 @@
+{
+  "enabled": {
+    "type": "bool",
+    "description": "启用内容安全审核",
+    "default": true
+  },
+  "thresholds": {
+    "type": "object",
+    "description": "判定阈值",
+    "items": {
+      "block": {
+        "type": "int",
+        "description": "达到该严重度直接拦截（1-10）",
+        "default": 8
+      },
+      "review": {
+        "type": "int",
+        "description": "达到该严重度进入灰区复核（1-10）",
+        "default": 5
+      }
+    }
+  },
+  "actions": {
+    "type": "object",
+    "description": "处置动作",
+    "items": {
+      "block_replace": {
+        "type": "bool",
+        "description": "拦截时替换为安全提示（关闭则整条丢弃）",
+        "default": true
+      },
+      "review_block": {
+        "type": "bool",
+        "description": "灰区也拦截（默认只记录不拦截）",
+        "default": false
+      }
+    }
+  },
+  "messages": {
+    "type": "object",
+    "description": "提示文案",
+    "items": {
+      "blocked": {
+        "type": "text",
+        "description": "拦截时替换的文本",
+        "default": "（该回复未通过内容安全检查，已被拦截）"
+      }
+    }
+  },
+  "lexicon": {
+    "type": "object",
+    "description": "词库设置",
+    "items": {
+      "extra_dirs": {
+        "type": "list",
+        "description": "额外词库目录（每行一个词条的 .txt）",
+        "default": []
+      },
+      "extra_words": {
+        "type": "list",
+        "description": "自定义追加词条组",
+        "default": []
+      }
+    }
+  },
+  "audit": {
+    "type": "object",
+    "description": "审计日志",
+    "items": {
+      "enabled": {
+        "type": "bool",
+        "description": "启用审计落盘",
+        "default": true
+      },
+      "path": {
+        "type": "string",
+        "description": "审计文件路径（jsonl）",
+        "default": ""
+      },
+      "log_pass": {
+        "type": "bool",
+        "description": "记录放行样本（量大时勿开）",
+        "default": false
+      }
+    }
+  }
+}
