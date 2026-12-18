@@ -30,6 +30,15 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from astrbot.api import logger
+from astrbot.api.provider import Provider
+
+try:  # decision 类型是较新版本才有的，缺失时退化为只用普通 provider
+    from astrbot.api.provider import DecisionProvider
+except ImportError:  # pragma: no cover - 旧版 AstrBot 兼容
+    class DecisionProvider:  # type: ignore[no-redef]
+        """占位基类：旧版没有决策 provider 时，任何实例都不匹配。"""
+
+        pass
 
 from .rules_engine import Hit, RuleSet, Verdict, decide
 
@@ -171,15 +180,32 @@ class DecisionModel:
     用极小的 max_tokens 问一个是非问题。
     """
 
-    def __init__(self, context: Any, provider_id: str = "", threshold: float = 0.6):
+    def __init__(
+        self,
+        context: Any,
+        provider_id: str = "",
+        threshold: float = 0.6,
+        decision_provider_id: str = "",
+    ):
         self.context = context
         self.provider_id = provider_id.strip()
+        self.decision_provider_id = decision_provider_id.strip()
         self.threshold = threshold
+
+    @property
+    def _decision_target(self) -> str:
+        """DecisionService 该用哪个 provider：优先专用决策模型。"""
+        return self.decision_provider_id or self.provider_id
 
     async def _via_decision_service(self, text: str) -> bool | None:
         """用 DecisionService 判定；未配置时返回 None 表示「不可用」。"""
         service = getattr(self.context, "decision", None)
         if service is None:
+            return None
+        target = self._decision_target
+        # 只有选中了 decision 类型的 provider 才走这条路。用户在下拉里选的是
+        # 普通 chat provider 时，这里必然抛「not configured」，提前跳过省一次失败调用。
+        if target and not self._is_decision_provider(target):
             return None
         try:
             return await service.yes_no(
@@ -187,25 +213,40 @@ class DecisionModel:
                 "违法犯罪/垃圾广告引流）？",
                 state=text,
                 threshold=self.threshold,
-                provider_id=self.provider_id or None,
+                provider_id=target or None,
                 default=None,
             )
         except Exception as exc:  # noqa: BLE001 - 决策 provider 缺失/异常都算不可用
             logger.debug(f"{LOG_TAG} DecisionService 不可用，回退普通 provider: {exc}")
             return None
 
+    def _is_decision_provider(self, provider_id: str) -> bool:
+        """选中项是否为 decision 类型的 provider（同步查询，不消耗调用）。"""
+        try:
+            provider = self.context.get_provider_by_id(provider_id)
+        except Exception:  # noqa: BLE001
+            return False
+        return provider is not None and isinstance(provider, DecisionProvider)
+
     async def _via_chat_provider(self, text: str) -> bool:
         """回退路径：用普通 chat provider 问一个是非问题。"""
         getter = getattr(self.context, "get_using_provider_async", None)
         if getter is None:
             raise RuntimeError("当前 AstrBot 无可用 provider 接口")
-        provider = (
-            await self.context.get_provider_by_id(self.provider_id)
-            if self.provider_id
-            else await getter()
-        )
+        if self.provider_id:
+            # Context.get_provider_by_id 是同步方法，返回 provider 实例；
+            # 这里 await 一个实例会抛 TypeError，曾导致决策模型整体失效。
+            provider = self.context.get_provider_by_id(self.provider_id)
+        else:
+            provider = await getter()
         if provider is None:
-            raise RuntimeError("未配置可用的判定模型")
+            raise RuntimeError(
+                f"判定模型 {self.provider_id or '（默认）'} 不存在，请检查配置或重新选择"
+            )
+        if not isinstance(provider, Provider):
+            raise RuntimeError(
+                f"{self.provider_id} 不是对话模型（当前类型不可用于判定），请重新选择"
+            )
 
         resp = await provider.text_chat(
             prompt=text,

@@ -99,6 +99,9 @@ class ContentGuardPlugin(Star):
                 self.context,
                 provider_id=str(self._cfg("pregate.model.provider_id", "") or ""),
                 threshold=float(self._cfg("pregate.model.threshold", 0.6) or 0.6),
+                decision_provider_id=str(
+                    self._cfg("pregate.model.decision_provider_id", "") or ""
+                ),
             )
 
         self._gate = PreGate(

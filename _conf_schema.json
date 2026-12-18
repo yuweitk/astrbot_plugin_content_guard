@@ -29,7 +29,14 @@
           },
           "provider_id": {
             "type": "string",
-            "description": "决策模型使用的 provider ID，留空则用 AstrBot 默认决策/对话 provider",
+            "description": "判定用的对话模型（如 siliconflow/Kev-4B）。留空则用 AstrBot 默认对话模型",
+            "_special": "select_provider",
+            "default": ""
+          },
+          "decision_provider_id": {
+            "type": "string",
+            "description": "可选：专用决策模型（decision 类型）。配置后优先使用，更快更省 token；留空则用上面的对话模型",
+            "_special": "select_provider_decision",
             "default": ""
           },
           "threshold": {
