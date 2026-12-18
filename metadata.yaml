@@ -1,7 +1,7 @@
 name: astrbot_plugin_content_guard
 display_name: 内容安全审核
 desc: 模型输出内容安全防护。词库+正则全量拦截，可选本地模型兜底，适配日均数十万条消息量。
-version: v1.0.0
+version: v1.1.0
 author: yuweitk
 repo: https://github.com/yuweitk/astrbot_plugin_content_guard
 astrbot_version: ">=4.16,<5"

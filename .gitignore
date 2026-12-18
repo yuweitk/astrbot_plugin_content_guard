@@ -1,3 +1,7 @@
-data/backup/
 __pycache__/
 *.pyc
+data/backup/
+data/temp/
+data/t2i_templates/
+data/cmd_config.json
+data/messages.json

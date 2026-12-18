@@ -1,14 +1,25 @@
-"""AstrBot 内容安全插件：模型输出审核与防护。
+"""AstrBot 内容安全插件：前置输入拦截 + 输出审核双层防护。
 
-设计要点（面向日均数十万条消息）：
-- 规则层（词库 + 正则）全量同步执行，单条 < 1ms，不引入 IO
-- 模型层可选，异步且带超时，永不阻塞消息发送
-- 判定为 BLOCK 时拦截并替换为安全提示；REVIEW 时按配置放行/打标
-- 所有判定结果可落盘，供事后审计与词库迭代
+## 为什么要前置拦截
 
-Hook 选择：
-- on_decorating_result：在消息即将发出前介入，此时已拿到最终结果链
-- 优先级取较小值，确保在其他改写类插件之前完成审核
+只挂 ``on_decorating_result`` 有一个致命问题：那时模型已经把回复生成完，
+token 已经花掉了。拦截只能省下「发出去」这一步，省不了钱。
+
+因此本插件新增 ``on_llm_request`` 前置闸门。这个钩子在 ``build_main_agent``
+内部、``create_native_runner`` 之前被派发；在这里停掉事件后，
+``build_main_agent`` 返回 ``None``，本轮 turn 被标记为 ``skipped``，
+**主模型根本不会收到请求**，token 消耗为 0。
+
+## 三层漏斗（由便宜到贵，命中即止）
+
+1. 规则层：纯内存词库 + 正则，单条 0.03-0.06ms，无 IO 无网络
+2. 缓存层：同一段输入文本的判定结果，LRU + TTL，零成本复用
+3. 决策模型：只对前两层无结论的输入调用，只问一个是非问题
+
+## 输出侧仍然保留
+
+``on_decorating_result`` 继续负责模型输出审核。即使输入放行，
+模型仍可能生成违规内容，这一层是兜底。
 """
 
 from __future__ import annotations
@@ -22,10 +33,12 @@ from typing import Any
 from astrbot.api import AstrBotConfig, logger
 from astrbot.api.event import AstrMessageEvent, MessageEventResult, filter
 from astrbot.api.message_components import Plain
+from astrbot.api.provider import ProviderRequest
 from astrbot.api.star import Context, Star, register
 
 from .core.lexicon import discover, resolve_dirs, signature
 from .core.normalize import normalize
+from .core.pregate import DecisionCache, DecisionModel, GateDecision, PreGate
 from .core.rules_engine import Hit, Rule, RuleSet, Verdict, build_ruleset, decide
 from .rules.builtin import builtin_rules
 
@@ -49,6 +62,7 @@ class ContentGuardPlugin(Star):
         self._sig: tuple = ()
         self._stats = {"checked": 0, "blocked": 0, "reviewed": 0}
         self._audit_path: Path | None = None
+        self._gate: PreGate | None = None
 
     # ------------------------------------------------------------------
     # 生命周期
@@ -58,9 +72,48 @@ class ContentGuardPlugin(Star):
         self._reload_rules(force=True)
         if self._cfg_bool("audit.enabled", True):
             self._audit_path = self._resolve_audit_path()
+        self._build_gate()
+        gate = self._gate
         logger.info(
             f"{LOG_TAG} 已加载 | 规则 {len(self._ruleset.rules) if self._ruleset else 0} 组"
             f" | 拦截阈值 {self._cfg_int('thresholds.block', 8)}"
+            f" | 前置拦截 {'开' if gate else '关'}"
+            + (
+                f"（决策模型 {'开' if gate.use_model else '关'}"
+                f" / 缓存 {'开' if gate.use_cache else '关'}）"
+                if gate
+                else ""
+            )
+        )
+
+    def _build_gate(self) -> None:
+        """按配置构建前置闸门；关闭时置 None，完全不影响原输出审核。"""
+        if not self._cfg_bool("pregate.enabled", True):
+            self._gate = None
+            return
+
+        use_model = self._cfg_bool("pregate.model.enabled", True)
+        model = None
+        if use_model:
+            model = DecisionModel(
+                self.context,
+                provider_id=str(self._cfg("pregate.model.provider_id", "") or ""),
+                threshold=float(self._cfg("pregate.model.threshold", 0.6) or 0.6),
+            )
+
+        self._gate = PreGate(
+            model=model,
+            cache=DecisionCache(
+                max_entries=self._cfg_int("pregate.cache.max_entries", 2048),
+                ttl=float(self._cfg("pregate.cache.ttl", 3600) or 3600),
+                ttl_block=float(self._cfg("pregate.cache.ttl_block", 21600) or 21600),
+            ),
+            use_model=use_model,
+            use_cache=self._cfg_bool("pregate.cache.enabled", True),
+            block_threshold=self._cfg_int("thresholds.block", 8),
+            review_threshold=self._cfg_int("thresholds.review", 5),
+            model_timeout=float(self._cfg("pregate.model.timeout", 3.0) or 3.0),
+            fail_open=self._cfg_bool("pregate.model.fail_open", True),
         )
 
 
@@ -217,6 +270,85 @@ class ContentGuardPlugin(Star):
         with self._audit_path.open("a", encoding="utf-8") as fh:
             fh.write(line + "\n")
 
+    # ------------------------------------------------------------------
+    # 前置拦截：主模型调用之前
+    # ------------------------------------------------------------------
+
+    @filter.on_llm_request(priority=1)
+    async def on_llm_request(
+        self, event: AstrMessageEvent, req: ProviderRequest
+    ) -> None:
+        """在主模型被请求之前做判定，命中即停止事件。
+
+        这是本插件省钱的关键。钩子在 ``build_main_agent`` 内部、
+        ``create_native_runner`` 之前被派发；在此停止事件后，
+        ``build_main_agent`` 返回 None，本轮 turn 变为 ``skipped``，
+        主模型完全不会收到请求。
+
+        判定顺序由便宜到贵：规则 → 缓存 → 决策模型，命中即止。
+        """
+        gate = self._gate
+        if gate is None:
+            return
+
+        text = req.prompt or ""
+        if not text.strip():
+            return
+
+        self._reload_rules(force=False)
+
+        decision = await gate.judge(text, self._ruleset)
+        if decision.verdict is not Verdict.BLOCK:
+            return
+
+        logger.warning(
+            f"{LOG_TAG} 前置拦截（{decision.source}） | {event.unified_msg_origin}"
+            f" | {decision.reason} | 耗时 {decision.elapsed_ms:.2f}ms | 未调用主模型"
+        )
+        await self._audit_gate(event, decision, text)
+
+        # 默认静默丢弃：不回任何提示，只留后台日志与审计记录。
+        # 需要用户可见反馈时把 pregate.notify 打开即可。
+        event.clear_result()
+        if self._cfg_bool("pregate.notify", False):
+            notice = str(
+                self._cfg(
+                    "messages.pregate_blocked",
+                    "（该消息未通过内容安全检查，已拦截，未消耗模型额度）",
+                )
+            )
+            event.set_result(MessageEventResult().message(notice))
+        event.should_call_llm(False)
+        event.stop_event()
+
+    async def _audit_gate(
+        self, event: AstrMessageEvent, decision: GateDecision, text: str
+    ) -> None:
+        """前置拦截的审计记录。"""
+        if self._audit_path is None:
+            return
+        rec = {
+            "ts": int(time.time()),
+            "umo": event.unified_msg_origin,
+            "sender": event.get_sender_id(),
+            "stage": "pregate",
+            "verdict": decision.verdict.value,
+            "source": decision.source,
+            "reason": decision.reason,
+            "elapsed_ms": round(decision.elapsed_ms, 3),
+            "hits": [h.to_dict() for h in decision.hits[:5]],
+            "excerpt": normalize(text)[:200],
+        }
+        try:
+            line = json.dumps(rec, ensure_ascii=False)
+            await asyncio.to_thread(self._append_line, line)
+        except Exception as e:
+            logger.debug(f"{LOG_TAG} 审计写入失败: {e}")
+
+    # ------------------------------------------------------------------
+    # 输出审核：模型回复发出之前
+    # ------------------------------------------------------------------
+
     @filter.on_decorating_result(priority=5)
     async def on_decorating_result(self, event: AstrMessageEvent) -> None:
         """消息发出前的最后一道关卡。"""
@@ -282,20 +414,49 @@ class ContentGuardPlugin(Star):
             "【内容安全审核】",
             f"规则组：{len(rs.rules) if rs else 0}",
             f"词条索引：{len(rs._kw_index) if rs else 0}",
+            f"拦截阈值：{self._cfg_int('thresholds.block', 8)}",
+            f"复核阈值：{self._cfg_int('thresholds.review', 5)}",
+        ]
+        gate = self._gate
+        if gate is not None:
+            g = gate.stats()
+            c = gate.cache.stats()
+            saved = g["blocked_rule"] + g["blocked_cache"] + g["blocked_model"]
+            lines += [
+                "",
+                "【前置拦截 · 未消耗主模型额度】",
+                f"检查：{g['checked']}",
+                f"规则命中：{g['blocked_rule']}",
+                f"缓存命中：{g['blocked_cache']}",
+                f"决策模型：{g['blocked_model']}（调用 {g['model_calls']} 次）",
+                f"合计省下主模型调用：{saved}",
+                f"缓存条目：{c['entries']}/{c['max_entries']}"
+                f"（命中 {c['hits']} / 未命中 {c['misses']}）",
+            ]
+            if g["fail_open"]:
+                lines.append(f"决策模型不可用放行：{g['fail_open']}")
+        else:
+            lines.append("\n前置拦截：已关闭")
+
+        lines += [
+            "",
+            "【输出审核】",
             f"累计检查：{self._stats['checked']}",
             f"拦截：{self._stats['blocked']}",
             f"灰区：{self._stats['reviewed']}",
-            f"拦截阈值：{self._cfg_int('thresholds.block', 8)}",
-            f"复核阈值：{self._cfg_int('thresholds.review', 5)}",
         ]
         yield event.plain_result("\n".join(lines))
 
     @filter.command("内容审核重载")
     async def cmd_reload(self, event: AstrMessageEvent):
-        """重新加载词库。"""
+        """重新加载词库，并清空前置判定缓存。"""
         self._reload_rules(force=True)
+        self._build_gate()
+        if self._gate is not None:
+            self._gate.cache.clear()
         rs = self._ruleset
         yield event.plain_result(
             f"已重载：{len(rs.rules) if rs else 0} 组规则，"
             f"{len(rs._kw_index) if rs else 0} 个词条索引"
+            f"，前置缓存已清空"
         )

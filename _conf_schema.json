@@ -4,6 +4,79 @@
     "description": "启用内容安全审核",
     "default": true
   },
+  "pregate": {
+    "type": "object",
+    "description": "前置拦截（主模型调用之前判定，命中即停止，不消耗模型额度）",
+    "items": {
+      "enabled": {
+        "type": "bool",
+        "description": "启用前置拦截（关闭则只在模型输出后审核，仍会消耗 token）",
+        "default": true
+      },
+      "notify": {
+        "type": "bool",
+        "description": "拦截时给用户回一条提示（默认静默丢弃，只写后台日志与审计）",
+        "default": false
+      },
+      "model": {
+        "type": "object",
+        "description": "决策模型",
+        "items": {
+          "enabled": {
+            "type": "bool",
+            "description": "启用决策模型（规则与缓存都无结论时才会调用）",
+            "default": true
+          },
+          "provider_id": {
+            "type": "string",
+            "description": "决策模型使用的 provider ID，留空则用 AstrBot 默认决策/对话 provider",
+            "default": ""
+          },
+          "threshold": {
+            "type": "float",
+            "description": "决策模型判定为违规的概率阈值（0-1）",
+            "default": 0.6
+          },
+          "timeout": {
+            "type": "float",
+            "description": "决策模型超时秒数，超时按放行处理，不阻塞聊天",
+            "default": 3.0
+          },
+          "fail_open": {
+            "type": "bool",
+            "description": "决策模型故障或超时时放行（关闭则改为拦截）",
+            "default": true
+          }
+        }
+      },
+      "cache": {
+        "type": "object",
+        "description": "判定缓存（同一段输入直接复用结论，零成本）",
+        "items": {
+          "enabled": {
+            "type": "bool",
+            "description": "启用判定缓存",
+            "default": true
+          },
+          "max_entries": {
+            "type": "int",
+            "description": "最多缓存条目数，超出按 LRU 淘汰",
+            "default": 2048
+          },
+          "ttl": {
+            "type": "float",
+            "description": "放行结论的缓存秒数",
+            "default": 3600
+          },
+          "ttl_block": {
+            "type": "float",
+            "description": "拦截结论的缓存秒数",
+            "default": 21600
+          }
+        }
+      }
+    }
+  },
   "thresholds": {
     "type": "object",
     "description": "判定阈值",
@@ -42,8 +115,13 @@
     "items": {
       "blocked": {
         "type": "text",
-        "description": "拦截时替换的文本",
+        "description": "输出审核拦截时替换的文本",
         "default": "（该回复未通过内容安全检查，已被拦截）"
+      },
+      "pregate_blocked": {
+        "type": "text",
+        "description": "前置拦截时回复给用户的文本（仅在 pregate.notify 开启时发送）",
+        "default": "（该消息未通过内容安全检查，已拦截，未消耗模型额度）"
       }
     }
   },
